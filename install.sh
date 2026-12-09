@@ -1046,7 +1046,7 @@ detect_podkop_variant() {
     local _bin_path=""
     # Podkop 0.8 experimental reuses /etc/config/podkop and /usr/bin/podkop,
     # but embeds sing-box. Package identity must win over legacy UCI fingerprints.
-    if _pkg_has podkop-exp; then
+    if _pkg_has podkop-exp || grep -Eq '^[[:space:]]*procd_set_param[[:space:]]+command[[:space:]]+/usr/bin/podkop[[:space:]]+daemon([[:space:]]|$)' /etc/init.d/podkop 2>/dev/null; then
         printf 'podkop-exp'
         return
     fi
@@ -2236,10 +2236,14 @@ else
     esac
     # fallbacks in case variant detection and package naming disagree;
     # podkop-exp (Podkop 0.8 experimental) keeps the "podkop" UCI and service.
-    for _p in "$_pkg_name" podkop-exp forkop podkop podkop-plus netshift; do
-        PODKOP_VER=$(_pkg_ver "$_p")
-        [ -n "$PODKOP_VER" ] && break
-    done
+    if [ "$PODKOP_VARIANT" = podkop-exp ]; then
+        PODKOP_VER=$(_pkg_ver podkop-exp)
+    else
+        for _p in "$_pkg_name" forkop podkop podkop-plus netshift; do
+            PODKOP_VER=$(_pkg_ver "$_p")
+            [ -n "$PODKOP_VER" ] && break
+        done
+    fi
     # podkop-exp embeds sing-box; a foreign/stale sing-box package is not its core.
     if [ "$PODKOP_VARIANT" = podkop-exp ]; then SINGBOX_VER=""; else SINGBOX_VER=$(_pkg_ver sing-box); fi
     ok "$(msg podkop_found)${PODKOP_VER:+ (v${PODKOP_VER})} — $(msg variant_word): $(variant_label "$PODKOP_VARIANT")"

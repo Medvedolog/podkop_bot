@@ -65,6 +65,10 @@ _detect_podkop_variant() {
     if command -v opkg >/dev/null 2>&1 && opkg status podkop-exp 2>/dev/null | grep -q '^Status: .* installed$'; then
         echo "podkop-exp"; return
     fi
+    # Experimental also has a distinct procd command on manual installs.
+    if grep -Eq '^[[:space:]]*procd_set_param[[:space:]]+command[[:space:]]+/usr/bin/podkop[[:space:]]+daemon([[:space:]]|$)' /etc/init.d/podkop 2>/dev/null; then
+        echo "podkop-exp"; return
+    fi
     # forkop = renamed/migrated Podkop Plus (new package/service/UCI namespace:
     # podkop-plus → forkop). MUST be checked BEFORE plus: after a Plus→Forkop
     # migration some stale podkop-plus files may linger, but if forkop is present
@@ -88,7 +92,11 @@ _detect_podkop_variant() {
             return
         fi
     fi
-    echo "original"
+    if [ -f /usr/bin/podkop ] || [ -f /usr/sbin/podkop ] || [ -x /etc/init.d/podkop ]; then
+        echo "original"
+    else
+        echo "none"
+    fi
 }
 
 
@@ -442,12 +450,13 @@ _apply_variant_env() {
             PODKOP_GITHUB_REPO="yandexru45/podkop-evolution"
             PODKOP_INIT="/etc/init.d/podkop"
             ;;
-        *)  # original
+        *)  # original runtime defaults; an unknown variant has no update source
             PODKOP_UCI="podkop"
             PODKOP_BIN="/usr/bin/podkop"
             PODKOP_PKG="podkop"
             PODKOP_DISPLAY_NAME="Podkop"
-            PODKOP_GITHUB_REPO="itdoginfo/podkop"
+            PODKOP_GITHUB_REPO=""
+            [ "$PODKOP_VARIANT" != original ] || PODKOP_GITHUB_REPO="itdoginfo/podkop"
             PODKOP_INIT="/etc/init.d/podkop"
             ;;
     esac
@@ -2831,6 +2840,7 @@ run_github_health_check() {
     _ghc_api_direct="fail"; _ghc_api_socks="fail"
     _ghc_raw_direct="fail"; _ghc_raw_socks="fail"
 
+    [ -n "$PODKOP_GITHUB_REPO" ] || return 0
     local _api_url="https://api.github.com/repos/${PODKOP_GITHUB_REPO}/releases/latest"
     local _raw_url="https://raw.githubusercontent.com/${PODKOP_GITHUB_REPO}/refs/heads/main/install.sh"
     _ghc_ms() { awk -v t="${1:-0}" 'BEGIN{printf "%d мс", t*1000}'; }
@@ -18121,8 +18131,9 @@ _handle_bot() {
             esac
 
             hostname=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "Роутер")
-            p_ver=$(opkg info ${PODKOP_PKG} 2>/dev/null | grep '^Version:' | tail -1 | cut -d' ' -f2 | sed 's/^v//' | cut -d'-' -f1)
-            [ -z "$p_ver" ] && p_ver=$(apk info ${PODKOP_PKG} 2>/dev/null | head -1 | awk '{print $1}' | sed "s/^${PODKOP_PKG}-//;s/^v//" | cut -d'-' -f1)
+            p_ver=$(opkg list-installed "$PODKOP_PKG" 2>/dev/null | awk -v pkg="$PODKOP_PKG" '$1 == pkg && $2 == "-" {print $3; exit}')
+            [ -n "$p_ver" ] || p_ver=$(apk info -v "$PODKOP_PKG" 2>/dev/null | awk -v prefix="$PODKOP_PKG-" 'index($1,prefix)==1 && substr($1,length(prefix)+1,1) ~ /[0-9]/ {print substr($1,length(prefix)+1); exit}')
+            p_ver=$(printf '%s' "$p_ver" | sed 's/^v//; s/-.*//')
             # Pass cached proxies to avoid extra clash_request
             local proxies; proxies=$(clash_request "/proxies")
             active_proxy=$(get_active_proxy_name "$proxies")
@@ -20210,7 +20221,8 @@ EOF
             y_en=$(uci -q get ${PODKOP_UCI}.settings.enable_yacd || echo "0")
 
             # GitHub releases URL for this variant
-            local _gh_releases="https://github.com/${PODKOP_GITHUB_REPO}/releases"
+            local _gh_releases=""
+            [ -z "$PODKOP_GITHUB_REPO" ] || _gh_releases="https://github.com/${PODKOP_GITHUB_REPO}/releases"
 
             text=$(cat <<EOF
 ${E_SET} <b>Обслуживание</b>
@@ -20264,6 +20276,12 @@ EOF
             ;;
 
         "cmd_check_update")
+            PODKOP_VARIANT=$(_detect_podkop_variant)
+            _apply_variant_env
+            if [ "$PODKOP_VARIANT" = none ]; then
+                send_or_edit "$mid" "$E_WARN Не удалось определить установленный Podkop." '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                return
+            fi
             local p_ver latest text kb
             # Podkop Plus has migrated to Forkop upstream: ushan0v/podkop-plus is a
             # renamed repo (API answers 301; raw serves Forkop's installer). There
@@ -20285,6 +20303,16 @@ EOF
             if [ -z "$latest" ] || [ "$latest" = "null" ]; then
                 send_or_edit "$mid" "$(printf '%s GitHub недоступен.' "$E_ERR")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
+                return
+            fi
+            if [ "$PODKOP_VARIANT" = podkop-exp ]; then
+                local exp_kb='{"inline_keyboard":[[{"text":"Релизы Experimental","url":"https://github.com/podkop-net/podkop-experimental/releases/latest"}],[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                if [ -n "$p_ver" ] && [ "$latest" != "$p_ver" ] &&
+                   [ "$(printf '%s\n' "$p_ver" "$latest" | awk -F. 'NR==1 {split($0,a,"."); next} {for(i=1;i<=NF || i<=length(a);i++) if ($i+0!=a[i]+0) {print ($i+0>a[i]+0); exit}}')" = 1 ]; then
+                    exp_kb='{"inline_keyboard":[[{"text":"Обновить Experimental","callback_data":"do_update_podkop"}],[{"text":"Релизы Experimental","url":"https://github.com/podkop-net/podkop-experimental/releases/latest"}],[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                fi
+                text=$(printf '%s <b>Podkop Experimental</b>\n\nУстановлено: <b>%s</b>\nПоследняя версия: <b>%s</b>\n\nОбновление не подтверждает удаление конфликтующих пакетов.' "$E_DOG" "${p_ver:-не определено}" "$latest")
+                send_or_edit "$mid" "$text" "$exp_kb"
                 return
             fi
             # If p_ver is empty (package manager returned nothing — unusual pkg name or not installed),
@@ -20333,17 +20361,21 @@ EOF
             ;;
 
         "do_update_podkop")
-            # An installer that can remove packages needs interactive SSH approval.
-            # Never convert a Telegram callback to unattended migration.
-            if [ "$PODKOP_VARIANT" = "podkop-exp" ]; then
-                send_or_edit "$mid" "$E_WARN <b>Podkop Experimental: обновление через SSH.</b>
-
-Установщик проверяет конфликты и запрашивает согласие на удаление пакетов. Автоматическое обновление в Telegram отключено.
-
-https://github.com/podkop-net/podkop-experimental" '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+            PODKOP_VARIANT=$(_detect_podkop_variant)
+            _apply_variant_env
+            if [ "$PODKOP_VARIANT" = none ]; then
+                send_or_edit "$mid" "$E_WARN Не удалось определить установленный Podkop." '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
                 return
             fi
-            local _upd_tmp="/tmp/podkop_update.sh"
+            # The installer may migrate a different provider on first install.
+            # Only offer an in-place upgrade of a registered Experimental package.
+            if [ "$PODKOP_VARIANT" = podkop-exp ] &&
+               ! { apk info -e podkop-exp >/dev/null 2>&1 ||
+                   opkg status podkop-exp 2>/dev/null | grep -q '^Status: .* installed$'; }; then
+                send_or_edit "$mid" "$E_WARN Podkop Experimental: обновление через SSH для ручной установки." '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                return
+            fi
+            local _upd_tmp="/tmp/podkop_update.$$.sh"
             local _upd_log="/tmp/podkop_update.log"
             local _upd_url="https://raw.githubusercontent.com/${PODKOP_GITHUB_REPO}/refs/heads/main/install.sh"
             send_or_edit "$mid" "$(printf '%s Загрузка обновления…' "$E_TIME")" ""
@@ -20381,7 +20413,8 @@ https://github.com/podkop-net/podkop-experimental" '{"inline_keyboard":[[{"text"
             # is too low for sing-box's real footprint (~50 MB). Catch it here,
             # before opkg/apk removes the working binary and possibly kills our
             # own tunnel along with it (see _pkg_disk_check for the full story).
-            local _disk_verdict; _disk_verdict=$(_pkg_disk_check)
+            local _disk_verdict=ok
+            [ "$PODKOP_VARIANT" = podkop-exp ] || _disk_verdict=$(_pkg_disk_check)
             if [ "$_disk_verdict" != "ok" ]; then
                 send_or_edit "$mid" "$(printf '%s <b>Недостаточно свободного места</b>\n\n<code>%s</code>\n\n<i>install.sh проверяет только 15 МБ, но sing-box на практике требует около 50 МБ. Сначала освободите место, иначе обновление может прерваться и отключить туннель.</i>' "$E_ERR" "$(html_escape "$_disk_verdict")")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
@@ -20430,12 +20463,24 @@ https://github.com/podkop-net/podkop-experimental" '{"inline_keyboard":[[{"text"
             # ushan0v/forkop is unaffected either way — every prompt there is
             # guarded by `[ ! -t 0 ]` and self-answers when stdin is not a tty.
             (
-                trap '_resolv_v4_restore' EXIT INT TERM
-                _resolv_v4_override
-                { while :; do printf 'n\n'; done; } | sh "$_upd_tmp"
+                if [ "$PODKOP_VARIANT" = podkop-exp ]; then
+                    # EOF declines removal, downgrade and optional translation.
+                    # Let upstream preserve an installed translation and check flash.
+                    _exp_lock=/tmp/podkop_core_update.lock
+                    mkdir "$_exp_lock" || { echo "A Podkop update is already running"; exit 1; }
+                    trap 'rm -rf "$_exp_lock"' EXIT
+                    trap 'exit 1' INT TERM
+                    printf '%s\n' "$$" > "$_exp_lock/pid"
+                    sh "$_upd_tmp" </dev/null
+                else
+                    trap '_resolv_v4_restore' EXIT INT TERM
+                    _resolv_v4_override
+                    { while :; do printf 'n\n'; done; } | sh "$_upd_tmp"
+                fi
             ) >"$_upd_log" 2>&1
             local _exit=$?
-            _resolv_v4_restore   # belt-and-suspenders if the subshell was killed
+            [ "$PODKOP_VARIANT" = podkop-exp ] || _resolv_v4_restore
+            rm -f "$_upd_tmp"
             # Tail of log — last 20 non-empty lines
             # install.sh (podkop/plus) colours its output with ANSI escapes
             # (\033[..m). Those render as garbage in Telegram <pre> and can make
