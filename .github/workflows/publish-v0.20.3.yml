@@ -1,0 +1,41 @@
+name: Publish tested Podkop Bot v0.20.3
+on:
+  push:
+    branches: [publish/v0.20.3]
+    paths: [".github/workflows/publish-v0.20.3.yml"]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2c0316c3d961f82b74a3f2d1af31654d2cae021d
+          persist-credentials: false
+      - run: |
+          set -eu
+          sh -n podkop_bot.sh
+          grep -Fxq 'BOT_VERSION="0.20.3"' podkop_bot.sh
+          test "$(head -1 version.txt)" = '0.20.3'
+          mkdir out
+          cp podkop_bot.sh out/podkop_bot-0.20.3.sh
+          cd out
+          printf '%s  %s\n' '17fb0717bc068eaaa4afa974f8dcbf14f3f9fcc6140ee7b7877b771d9ec997da' 'podkop_bot-0.20.3.sh' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish only the already verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag=v0.20.3
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it."
+            exit 1
+          fi
+          printf '%s\n' 'Исправления обновления Experimental и Forkop 2. В Experimental фиксируется выбранный релиз; Forkop учитывает обновление отдельного ядра. Телеграм и LuCI используют общий замок обновления.' '' 'Provider updates are pinned for Experimental; Forkop 2 can update its core alone. Telegram and LuCI share an update lock. Source and package fixtures passed; physical router update has not been tested.' > out/NOTES.md
+          gh release create "$tag" out/podkop_bot-0.20.3.sh out/SHA256SUMS -R "$GITHUB_REPOSITORY" --target 2c0316c3d961f82b74a3f2d1af31654d2cae021d --draft --title 'Podkop Bot 0.20.3' --notes-file out/NOTES.md
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest
