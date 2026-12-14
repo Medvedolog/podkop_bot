@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.20.3 — provider updates
+
+- Podkop Experimental: offer an in-place update only for a registered package and bind it to the displayed release and installer commit.
+- Forkop 2: check application and official engine manifests independently, preserve the installed engine variant, and let upstream check flash and networking without changing the resolver.
+- Serialize provider installation with BearGuard.
+
 ## v0.20.2 — engine status and 0.20.1 regression fixes
 
 - Follow-up review: Telegram diagnostic exports omit secrets and raw configuration/log content. An unavailable service bus stays unknown in the status card. Credential-bearing proxy URLs no longer travel in curl arguments.

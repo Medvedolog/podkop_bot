@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# Podkop Telegram Bot v0.20.2
+# Podkop Telegram Bot v0.20.3
 # Variant-aware (original / evolution / netshift / plus / forkop), OpenWrt/BusyBox ash.
 # ==============================================================================
 
@@ -32,7 +32,7 @@ BOT_DIR="/tmp/podkop_bot"
 
 # Bot version. NOTE: also update the "Podkop Telegram Bot vX.Y.Z" line in the
 # header comment at the top of this file when bumping (it is not auto-derived).
-BOT_VERSION="0.20.2"
+BOT_VERSION="0.20.3"
 
 # ==============================================================================
 # PODKOP VARIANT AUTO-DETECTION
@@ -14597,7 +14597,7 @@ XPM
             case "$_xp_cure_count" in ''|*[!0-9]*) _xp_cure_count=0 ;; esac
             _body="${_body}
 <b>Режим:</b> $(html_escape "$_xp_choice_human") (<code>$(html_escape "$_xp_choice")</code>)
-<b>Индивидуальные обходы (cure):</b> ${_xp_cure_count} · управление в LuCI"
+<b>Индивидуальные обходы (cure), всего по Podkop:</b> ${_xp_cure_count} · управление в LuCI"
             send_or_edit "$mid" "$(printf '%s <b>Серверы секции</b> [<code>%s</code>]\n%s\n\n⭐ основные строки — участвуют в режиме выбора сервера. 🛟 резервные — используются по порядку при недоступности основных.' "$E_GLOB" "$(html_escape "$(section_display_label "$sec")")" "$_body")" \
                 "{\"inline_keyboard\":[${_rows}[{\"text\":\"${E_ADD} Основная строка\",\"callback_data\":\"xp_add_s\"},{\"text\":\"${E_ADD} Резервная\",\"callback_data\":\"xp_add_f\"}],[{\"text\":\"📚 Источники\",\"callback_data\":\"xp_src\"},{\"text\":\"⏱ Проверка серверов\",\"callback_data\":\"xp_chk\"}],[{\"text\":\"${E_BACK} Прокси\",\"callback_data\":\"proxy_menu\"}]]}"
             ;;
@@ -18060,6 +18060,100 @@ _handle_fallback_socks() {
     esac
 }
 
+# Update checks use the installed package database, not feed candidates or
+# executable version probes. Keep the revision for independent Forkop cores.
+_provider_pkg_version() {
+    local package="$1" v
+    if command -v apk >/dev/null 2>&1; then
+        apk info -e "$package" >/dev/null 2>&1 || return 1
+        apk info -v "$package" 2>/dev/null | awk -v p="$package-" 'index($0,p)==1 {print substr($0,length(p)+1); exit}'
+    else
+        v=$(opkg status "$package" 2>/dev/null |
+            awk '/^Version: / {v=$2} /^Status: .* installed$/ {ok=1} END{if(ok && v!="") print v}')
+        [ -n "$v" ] && printf '%s\n' "$v"
+    fi
+}
+
+_provider_version_valid() {
+    case "$1" in ''|*[!0-9vr.-]*) return 1 ;; esac
+    [ ${#1} -le 24 ] && printf '%s\n' "$1" | grep -Eqx 'v?[0-9]{1,6}(\.[0-9]{1,6}){2}(-r?[0-9]{1,6})?'
+}
+
+_provider_version_cmp() {
+    awk -v a="${1#v}" -v b="${2#v}" 'BEGIN {
+        gsub(/-r?/, ".", a); gsub(/-r?/, ".", b)
+        na=split(a, x, "."); nb=split(b, y, "."); n=na>nb ? na : nb
+        for(i=1;i<=n;i++) {
+            if(x[i]+0<y[i]+0) {print -1;exit}
+            if(x[i]+0>y[i]+0) {print 1;exit}
+        }
+        print 0
+    }'
+}
+
+# Forkop's standalone installer replaces other forks of its package
+# name, even if they are newer. Never offer that migration as an update.
+_forkop2_official_origin() {
+    local origin
+    if command -v apk >/dev/null 2>&1; then
+        origin=$(awk '/^$/ {n=""} /^P:/ {n=substr($0,3)} /^U:/ && n=="forkop" {print substr($0,3);exit}' /lib/apk/db/installed 2>/dev/null)
+    else
+        origin=$(sed -n 's/^URL: *//p' /usr/lib/opkg/info/forkop.control 2>/dev/null | head -n 1)
+    fi
+    [ "$origin" = https://github.com/ushan0v/forkop ]
+}
+
+# Download only the manifest from its expected GitHub repository/path.
+_forkop2_manifest() {
+    local repo="$1" package="$2" release tag
+    release=$(_curl_via_best_socks 10 -fsSL "https://api.github.com/repos/$repo/releases/latest") || return 1
+    tag=$(printf '%s\n' "$release" | jq -er '
+        select(any(.assets[]?; .name == "release.json")) | .tag_name | strings') || return 1
+    _provider_version_valid "$tag" || return 1
+    _curl_via_best_socks 10 -fsSL "https://github.com/$repo/releases/download/$tag/release.json" |
+        jq -er --arg p "$package" --arg tag "$tag" '
+          select(.name==$p and .schema==1 and ((.tag // $tag)==$tag)) |
+          [.version, (if $p=="forkop" then .requires["sing-box-forkop"]
+                    else .requires.forkop end // "")] |
+          select(all(.[];type=="string")) | join("|")'
+}
+
+# Prints current and candidate versions plus status, without executing upstream.
+# Future, custom, unregistered, or unrecognised installations are left alone.
+_forkop2_update_plan() {
+    local app core build am cm av cv cmin amin state
+    app=$(_provider_pkg_version forkop)
+    core=$(_provider_pkg_version sing-box-forkop)
+    build=$(cat /usr/share/sing-box-forkop/variant 2>/dev/null)
+    case "$build" in base|full|tiny) ;; *) build=unknown ;; esac
+    am=$(_forkop2_manifest ushan0v/forkop forkop) || am=
+    cm=$(_forkop2_manifest ushan0v/sing-box-forkop sing-box-forkop) || cm=
+    av=${am%%|*}; cmin=${am#*|}; cv=${cm%%|*}; amin=${cm#*|}
+    if ! _provider_version_valid "$av" || { [ -n "$cmin" ] && ! _provider_version_valid "$cmin"; }; then av=; fi
+    if ! _provider_version_valid "$cv" || { [ -n "$amin" ] && ! _provider_version_valid "$amin"; }; then cv=; fi
+    _provider_version_valid "$app" || app=
+    _provider_version_valid "$core" || core=
+    if [ -z "$av" ] || [ -z "$cv" ]; then state=unchecked
+    elif [ -z "$app" ] || [ -z "$core" ] || [ "$build" = unknown ] || ! _forkop2_official_origin; then state=manual
+    elif [ "$(_provider_version_cmp "$app" "$av")" = 1 ] ||
+         [ "$(_provider_version_cmp "$core" "$cv")" = 1 ]; then state=manual
+    elif { [ -n "$cmin" ] && [ "$(_provider_version_cmp "$cv" "$cmin")" = -1 ]; } ||
+         { [ -n "$amin" ] && [ "$(_provider_version_cmp "$av" "$amin")" = -1 ]; }; then state=incompatible
+    elif [ "$(_provider_version_cmp "$app" "$av")" = -1 ] ||
+         [ "$(_provider_version_cmp "$core" "$cv")" = -1 ]; then state=update
+    else state=current
+    fi
+    printf '%s|%s|%s|%s|%s|%s\n' "$state" "$app" "$av" "$core" "$cv" "$build"
+}
+
+_exp_update_commit() {
+    local tag="$1"
+    printf '%s\n' "$tag" | grep -Eqx 'v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}' || return 1
+    _curl_via_best_socks 10 -fsSL \
+        "https://api.github.com/repos/podkop-net/podkop-experimental/commits/$tag" |
+        jq -er '.sha | strings | select(test("^[0-9a-f]{40}$"))'
+}
+
 _handle_bot() {
     local cmd="$1" mid="$2" text="$3" state="$4"
 
@@ -20295,11 +20389,33 @@ EOF
                 return
             fi
             send_or_edit "$mid" "$(printf '%s Проверяем доступность GitHub…' "$E_TIME")" ""
+            if [ "$PODKOP_GITHUB_REPO" = ushan0v/forkop ] && _forkop_v2; then
+                local st av cv co build plan hint
+                plan=$(_forkop2_update_plan)
+                IFS='|' read -r st p_ver av co cv build <<EOF
+$plan
+EOF
+                kb='{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                case "$st" in
+                    update)
+                        hint="Доступно обновление. Проверки места и совместимости выполнит установщик Forkop."
+                        kb='{"inline_keyboard":[[{"text":"Установить обновление","callback_data":"do_update_podkop_forkop2"}],[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                        ;;
+                    current) hint="Оба компонента актуальны." ;;
+                    incompatible) hint="Последние версии приложения и ядра несовместимы." ;;
+                    manual) hint="Установленная пара требует ручной проверки." ;;
+                    *) hint="Не удалось проверить один из манифестов." ;;
+                esac
+                send_or_edit "$mid" "$(printf '%s <b>Forkop 2</b>\n\nForkop: %s → %s\nЯдро (%s): %s → %s\n\n%s' "$E_DOG" "${p_ver:-не определено}" "${av:-не проверено}" "$build" "${co:-не определено}" "${cv:-не проверено}" "$hint")" "$kb"
+                return
+            fi
+            local exp_tag=""
             p_ver=$(opkg info ${PODKOP_PKG} 2>/dev/null | grep '^Version:' | tail -1 | cut -d' ' -f2 | sed 's/^v//' | cut -d'-' -f1)
             [ -z "$p_ver" ] && p_ver=$(apk info ${PODKOP_PKG} 2>/dev/null | head -1 | awk '{print $1}' | sed "s/^${PODKOP_PKG}-//;s/^v//" | cut -d'-' -f1)
-            latest=$(_curl_via_best_socks 10 \
+            exp_tag=$(_curl_via_best_socks 10 -fsSL \
                 "https://api.github.com/repos/${PODKOP_GITHUB_REPO}/releases/latest" \
-                | jq -r '.tag_name' 2>/dev/null | sed 's/^v//' | cut -d'-' -f1)
+                | jq -er '.tag_name | strings' 2>/dev/null)
+            latest=${exp_tag#v}; latest=${latest%%-*}
             if [ -z "$latest" ] || [ "$latest" = "null" ]; then
                 send_or_edit "$mid" "$(printf '%s GitHub недоступен.' "$E_ERR")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
@@ -20307,10 +20423,18 @@ EOF
             fi
             if [ "$PODKOP_VARIANT" = podkop-exp ]; then
                 local exp_kb='{"inline_keyboard":[[{"text":"Релизы Experimental","url":"https://github.com/podkop-net/podkop-experimental/releases/latest"}],[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
-                if [ -n "$p_ver" ] && [ "$latest" != "$p_ver" ] &&
-                   [ "$(printf '%s\n' "$p_ver" "$latest" | awk -F. 'NR==1 {split($0,a,"."); next} {for(i=1;i<=NF || i<=length(a);i++) if ($i+0!=a[i]+0) {print ($i+0>a[i]+0); exit}}')" = 1 ]; then
-                    exp_kb='{"inline_keyboard":[[{"text":"Обновить Experimental","callback_data":"do_update_podkop"}],[{"text":"Релизы Experimental","url":"https://github.com/podkop-net/podkop-experimental/releases/latest"}],[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+                local exp_commit exp_cb
+                p_ver=$(_provider_pkg_version podkop-exp)
+                p_ver=${p_ver#v}; p_ver=${p_ver%%-*}
+                if _provider_version_valid "$p_ver" &&
+                   _provider_version_valid "$latest" &&
+                   [ "$(_provider_version_cmp "$p_ver" "$latest")" = -1 ] &&
+                   exp_commit=$(_exp_update_commit "$exp_tag"); then
+                    exp_cb="xupd_${exp_tag}_${exp_commit}"
+                    exp_kb="{\"inline_keyboard\":[[{\"text\":\"Обновить Experimental\",\"callback_data\":\"$exp_cb\"}],[{\"text\":\"Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
                 fi
+                _provider_version_valid "$p_ver" || p_ver=""
+                _provider_version_valid "$latest" || latest="не проверено"
                 text=$(printf '%s <b>Podkop Experimental</b>\n\nУстановлено: <b>%s</b>\nПоследняя версия: <b>%s</b>\n\nОбновление не подтверждает удаление конфликтующих пакетов.' "$E_DOG" "${p_ver:-не определено}" "$latest")
                 send_or_edit "$mid" "$text" "$exp_kb"
                 return
@@ -20360,34 +20484,52 @@ EOF
             fi
             ;;
 
-        "do_update_podkop")
+        do_update_podkop|do_update_podkop_forkop2|xupd_*)
             PODKOP_VARIANT=$(_detect_podkop_variant)
             _apply_variant_env
             if [ "$PODKOP_VARIANT" = none ]; then
                 send_or_edit "$mid" "$E_WARN Не удалось определить установленный Podkop." '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
                 return
             fi
-            # The installer may migrate a different provider on first install.
-            # Only offer an in-place upgrade of a registered Experimental package.
-            if [ "$PODKOP_VARIANT" = podkop-exp ] &&
-               ! { apk info -e podkop-exp >/dev/null 2>&1 ||
-                   opkg status podkop-exp 2>/dev/null | grep -q '^Status: .* installed$'; }; then
-                send_or_edit "$mid" "$E_WARN Podkop Experimental: обновление через SSH для ручной установки." '{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
-                return
-            fi
-            local _upd_tmp="/tmp/podkop_update.$$.sh"
-            local _upd_log="/tmp/podkop_update.log"
+            local _managed="" _exp_ref="" _release="" _cur="" _plan="" _receipt="" _tag=""
             local _upd_url="https://raw.githubusercontent.com/${PODKOP_GITHUB_REPO}/refs/heads/main/install.sh"
-            send_or_edit "$mid" "$(printf '%s Загрузка обновления…' "$E_TIME")" ""
-            rm -f "$_upd_tmp" "$_upd_log"
-            if ! _curl_via_best_socks 30 -o "$_upd_tmp" "$_upd_url"; then
-                send_or_edit "$mid" "$(printf '%s Не удалось загрузить <code>install.sh</code> с GitHub.' "$E_ERR")" \
-                    "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
+            local _upd_back='{"inline_keyboard":[[{"text":"Назад","callback_data":"cmd_maintenance"}]]}'
+            if [ "$PODKOP_VARIANT" = podkop-exp ]; then
+                _receipt=${cmd#xupd_}; _tag=${_receipt%_*}; _exp_ref=${_receipt##*_}
+                _release=${_tag#v}; _cur=$(_provider_pkg_version podkop-exp)
+                _cur=${_cur#v}; _cur=${_cur%%-*}
+                if ! printf '%s\n' "$cmd" | grep -Eqx 'xupd_v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}_[0-9a-f]{40}' ||
+                   [ "$(_exp_update_commit "$_tag")" != "$_exp_ref" ] ||
+                   ! _provider_version_valid "$_cur" ||
+                   [ "$(_provider_version_cmp "$_cur" "$_release")" != -1 ]; then
+                    send_or_edit "$mid" "$E_WARN Experimental: проверьте обновления заново. Для ручной установки используйте SSH." "$_upd_back"
+                    return
+                fi
+                _managed=exp
+                _upd_url="https://raw.githubusercontent.com/podkop-net/podkop-experimental/$_exp_ref/install.sh"
+            elif [ "$PODKOP_GITHUB_REPO" = ushan0v/forkop ] && _forkop_v2; then
+                _plan=$(_forkop2_update_plan)
+                if [ "$cmd" != do_update_podkop_forkop2 ] || [ "${_plan%%|*}" != update ]; then
+                    send_or_edit "$mid" "$E_WARN Forkop 2: совместимое обновление не подтверждено. Проверьте обновления заново." "$_upd_back"
+                    return
+                fi
+                _managed=forkop
+            elif [ "$cmd" != do_update_podkop ]; then
+                send_or_edit "$mid" "$E_WARN Провайдер изменился. Проверьте обновления заново." "$_upd_back"
                 return
             fi
-            if ! grep -q "^#!" "$_upd_tmp" 2>/dev/null; then
-                send_or_edit "$mid" "$(printf '%s Загруженный файл <code>install.sh</code> повреждён или имеет некорректный формат.' "$E_ERR")" \
-                    "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
+            local _upd_dir _upd_tmp _upd_log
+            _upd_dir=$(mktemp -d /tmp/podkop_update.XXXXXX) || {
+                send_or_edit "$mid" "$E_ERR Не удалось создать временную папку." "$_upd_back"
+                return
+            }
+            _upd_tmp="$_upd_dir/install.sh"
+            _upd_log="$_upd_dir/install.log"
+            send_or_edit "$mid" "$(printf '%s Загрузка обновления…' "$E_TIME")" ""
+            if ! _curl_via_best_socks 30 -fsSL -o "$_upd_tmp" "$_upd_url" ||
+               ! grep -q '^#!' "$_upd_tmp" || ! sh -n "$_upd_tmp"; then
+                rm -f "$_upd_tmp"; rmdir "$_upd_dir"
+                send_or_edit "$mid" "$E_ERR Не удалось загрузить исправный install.sh с GitHub." "$_upd_back"
                 return
             fi
             # Safety: on Plus, the renamed podkop-plus repo now serves Forkop's
@@ -20395,7 +20537,7 @@ EOF
             # silently migrate the router to a different package/UCI namespace.
             # A stale "Установить обновление" button must not do that.
             if [ "$PODKOP_VARIANT" = "plus" ] && grep -q 'REPO_NAME="forkop"' "$_upd_tmp" 2>/dev/null; then
-                rm -f "$_upd_tmp"
+                rm -f "$_upd_tmp"; rmdir "$_upd_dir"
                 send_or_edit "$mid" "$(printf '%s <b>Это установщик Forkop, а не обновление Plus.</b>\n\nPodkop Plus переехал в Forkop; репозиторий отдаёт установщик Forkop. Переход — это миграция (другой пакет и конфигурация), выполняйте её осознанно по инструкции Forkop, не через кнопку обновления.' "$E_WARN")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
                 return
@@ -20403,8 +20545,10 @@ EOF
             # Pre-flight "проверятор": confirm (over forced IPv4) that the feed
             # and GitHub raw are reachable. If they aren't even with -4, it's a
             # real egress block — tell the user instead of letting opkg/apk hang.
-            local _net_verdict; _net_verdict=$(_pkg_net_check)
+            local _net_verdict=ok
+            [ -n "$_managed" ] || _net_verdict=$(_pkg_net_check)
             if [ "$_net_verdict" != "ok" ]; then
+                rm -f "$_upd_tmp"; rmdir "$_upd_dir"
                 send_or_edit "$mid" "$(printf '%s <b>Репозитории недоступны</b>\n\n<code>%s</code>\n\n<i>Даже по IPv4 репозиторий пакетов и GitHub не отвечают. Похоже на блокировку исходящего трафика, а не на ошибку DNS. Обновление не удастся.</i>' "$E_ERR" "$(html_escape "$_net_verdict")")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
                 return
@@ -20414,13 +20558,14 @@ EOF
             # before opkg/apk removes the working binary and possibly kills our
             # own tunnel along with it (see _pkg_disk_check for the full story).
             local _disk_verdict=ok
-            [ "$PODKOP_VARIANT" = podkop-exp ] || _disk_verdict=$(_pkg_disk_check)
+            [ -n "$_managed" ] || _disk_verdict=$(_pkg_disk_check)
             if [ "$_disk_verdict" != "ok" ]; then
+                rm -f "$_upd_tmp"; rmdir "$_upd_dir"
                 send_or_edit "$mid" "$(printf '%s <b>Недостаточно свободного места</b>\n\n<code>%s</code>\n\n<i>install.sh проверяет только 15 МБ, но sing-box на практике требует около 50 МБ. Сначала освободите место, иначе обновление может прерваться и отключить туннель.</i>' "$E_ERR" "$(html_escape "$_disk_verdict")")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
                 return
             fi
-            send_or_edit "$mid" "$(printf '%s Обновляем Podkop…\n\n<i>Доступ к репозиториям подтверждён. Операция может занять до минуты.</i>' "$E_TIME")" ""
+            send_or_edit "$mid" "$(printf '%s Обновляем Podkop…\n\n<i>Провайдер проверяет загрузки и свободное место. Операция может занять несколько минут.</i>' "$E_TIME")" ""
             # opkg/apk inside install.sh resolve via the system resolver (musl),
             # which stalls on AAAA under podkop. Point the router's own resolver
             # at public IPv4 DNS for the install; restore on exit (subshell trap
@@ -20463,23 +20608,21 @@ EOF
             # ushan0v/forkop is unaffected either way — every prompt there is
             # guarded by `[ ! -t 0 ]` and self-answers when stdin is not a tty.
             (
-                if [ "$PODKOP_VARIANT" = podkop-exp ]; then
-                    # EOF declines removal, downgrade and optional translation.
-                    # Let upstream preserve an installed translation and check flash.
-                    _exp_lock=/tmp/podkop_core_update.lock
-                    mkdir "$_exp_lock" || { echo "A Podkop update is already running"; exit 1; }
-                    trap 'rm -rf "$_exp_lock"' EXIT
-                    trap 'exit 1' INT TERM
-                    printf '%s\n' "$$" > "$_exp_lock/pid"
-                    sh "$_upd_tmp" </dev/null
-                else
-                    trap '_resolv_v4_restore' EXIT INT TERM
-                    _resolv_v4_override
-                    { while :; do printf 'n\n'; done; } | sh "$_upd_tmp"
-                fi
+                _core_lock=/tmp/podkop_core_update.lock
+                (umask 077; mkdir "$_core_lock") || { echo "Обновление провайдера уже выполняется или осталась блокировка."; exit 1; }
+                trap '[ -n "$_managed" ] || _resolv_v4_restore; rm -f "$_core_lock/pid"; rmdir "$_core_lock"' EXIT
+                trap 'exit 1' INT TERM
+                printf '%s\n' "$$" > "$_core_lock/pid"
+                case "$_managed" in
+                    exp) sh "$_upd_tmp" --release "$_release" </dev/null ;;
+                    forkop) sh "$_upd_tmp" --lang ru </dev/null ;;
+                    *)
+                        _resolv_v4_override
+                        { while :; do printf 'n\n'; done; } | sh "$_upd_tmp"
+                        ;;
+                esac
             ) >"$_upd_log" 2>&1
             local _exit=$?
-            [ "$PODKOP_VARIANT" = podkop-exp ] || _resolv_v4_restore
             rm -f "$_upd_tmp"
             # Tail of log — last 20 non-empty lines
             # install.sh (podkop/plus) colours its output with ANSI escapes
@@ -20496,6 +20639,17 @@ EOF
                 _apply_variant_env 2>/dev/null || true
                 local _new_ver; _new_ver=$(opkg info ${PODKOP_PKG} 2>/dev/null | grep '^Version:' | tail -1 | cut -d' ' -f2 | sed 's/^v//' | cut -d'-' -f1)
                 [ -z "$_new_ver" ] && _new_ver=$(apk info ${PODKOP_PKG} 2>/dev/null | head -1 | awk '{print $1}' | sed "s/^${PODKOP_PKG}-//;s/^v//" | cut -d'-' -f1)
+                if [ "$_managed" = exp ]; then
+                    _new_ver=$(_provider_pkg_version podkop-exp)
+                    _cur=${_new_ver#v}; _cur=${_cur%%-*}
+                    if [ "$_cur" != "$_release" ]; then
+                        send_or_edit "$mid" "$(printf '%s Experimental: установщик завершился, но версия %s не подтверждена.\n\n<pre>%s</pre>' "$E_WARN" "$_release" "$(html_escape "$_log_tail")")" "$_upd_back"
+                        rm -f "$_upd_log"; rmdir "$_upd_dir"
+                        return
+                    fi
+                elif [ "$_managed" = forkop ]; then
+                    _new_ver="$(_provider_pkg_version forkop) / sing-box-forkop $(_provider_pkg_version sing-box-forkop)"
+                fi
                 local _migrated_note=""
                 [ "$_old_variant" = "evolution" ] && [ "$PODKOP_VARIANT" = "netshift" ] && \
                     _migrated_note="\n\n\xe2\x9a\xa0\xef\xb8\x8f <b>Миграция:</b> podkop-evolution \xe2\x86\x92 NetShift. Среда выполнения бота обновлена."
@@ -20507,7 +20661,7 @@ EOF
                     "$E_ERR" "$_exit" "$(html_escape "$_log_tail")")" \
                     "{\"inline_keyboard\":[[{\"text\":\"${E_BACK} Назад\",\"callback_data\":\"cmd_maintenance\"}]]}"
             fi
-            rm -f "$_upd_tmp" "$_upd_log"
+            rm -f "$_upd_tmp" "$_upd_log"; rmdir "$_upd_dir"
             ;;
 
         # ------------------------------------------------------------------
@@ -20998,6 +21152,7 @@ handle_command() {
         cmd_tunnel_health|cmd_support_bundle|\
         cmd_diagnostics|ask_upstream_health|ask_run_podkop_tests|ask_run_internal_diag|ask_support_bundle|\
         ask_probe_outbound|ask_probe_outbound_status|ask_probe_outbound_px_*|ask_probe_outbound_url|cmd_probe_outbound_back_*|\
+        cmd_check_update|do_update_podkop|do_update_podkop_forkop2|xupd_*|\
         cmd_check_update_bot|ask_update_bot_*|do_update_bot_*|\
         ask_restart_bot|do_restart_bot|\
         ask_restart_router_1|ask_restart_router_2)

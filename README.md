@@ -1,10 +1,10 @@
 <div align="center">
 
-# 🤖 podkop_bot 0.20.2
+# 🤖 podkop_bot 0.20.3
 
 **Роутер в кармане: управление podkop через Telegram — без SSH и без LuCI**
 
-[![version](https://img.shields.io/badge/version-0.20.2-blue?style=flat-square)](CHANGELOG_RUS.md)
+[![version](https://img.shields.io/badge/version-0.20.3-blue?style=flat-square)](CHANGELOG_RUS.md)
 [![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)](#-лицензия)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-24.x%20%7C%2025.x-00B5E2?style=flat-square&logo=openwrt&logoColor=white)](https://openwrt.org)
 [![POSIX ash](https://img.shields.io/badge/POSIX%20ash-curl%20%2B%20jq-4EAA25?style=flat-square&logo=gnubash&logoColor=white)](podkop_bot.sh)
@@ -15,7 +15,7 @@
 
 </div>
 
-> **0.20.2 — стабильный канал standalone-бота.** Поддержка Podkop Experimental 0.8.21 и Forkop 2.0. Опубликованный файл этого релиза соответствует проверенному в CI пререлизу r3; эту сборку на физическом роутере ещё не проверяли. [Обновление из Telegram](#обновление-подкоп-бота-из-telegram) · [История изменений (RU)](CHANGELOG_RUS.md) · [Changelog (EN)](CHANGELOG.md)
+> **0.20.3 — версия standalone-бота.** Обновление Podkop Experimental по подтверждённому релизу и независимая проверка ядра Forkop 2. [Обновление из Telegram](#обновление-подкоп-бота-из-telegram) · [История изменений (RU)](CHANGELOG_RUS.md) · [Changelog (EN)](CHANGELOG.md)
 
 Диагностика, выгруженная в Telegram, предназначена для передачи в поддержку:
 она не включает сырой UCI, конфиг sing-box и системный журнал. Для подробного
@@ -270,9 +270,9 @@ Podkop: 0.7.14-r1 (Podkop) | Бот: v0.20.0
 
 ## Обновление Подкоп Бота из Telegram
 
-В чате администратора: **Меню → Обслуживание → Обновление бота → Обновить до v0.20.2 → Да, обновить**. Напрямую обновляется только standalone-бот. Он проверяет синтаксис скачанного файла, сохраняет резервную копию предыдущего скрипта и перезапускается. Для установки текущего исправления определения Experimental поверх 0.20.2 запустите установщик ниже, выберите **Update** и подтвердите переустановку той же версии. Номер версии не менялся.
+В чате администратора: **Меню → Обслуживание → Обновление бота → Обновить до v0.20.3 → Да, обновить**. Напрямую обновляется только standalone-бот. Он проверяет синтаксис скачанного файла, сохраняет резервную копию предыдущего скрипта и перезапускается.
 
-Если обычное обновление не скачивается, скачайте [скрипт из стабильного релиза](https://github.com/Medvedolog/podkop_bot/releases/tag/v0.20.2) и отправьте его **файлом** в чате администратора через **Обслуживание → Загрузить скрипт**. Для BearGuard обновляйте пакет через LuCI или менеджер пакетов: Telegram не обновляет пакет LuCI.
+Если обычное обновление не скачивается, скачайте [скрипт из стабильного релиза](https://github.com/Medvedolog/podkop_bot/releases/tag/v0.20.3) и отправьте его **файлом** в чате администратора через **Обслуживание → Загрузить скрипт**. Для BearGuard обновляйте пакет через LuCI или менеджер пакетов: Telegram не обновляет пакет LuCI.
 
 Podkop Experimental проверяется в [отдельном репозитории](https://github.com/podkop-net/podkop-experimental/releases/latest). В меню **Обслуживание → Обновление Podkop** бот показывает версии и даёт ссылку на релизы. Установленный пакет можно обновить из Telegram. При конфликте, требующем удаления других пакетов, операция останавливается; ручную установку обновляйте через SSH.
 
@@ -538,7 +538,7 @@ tier5   → Emergency Telegram IPs (обновляются через DoH)
 
 ```sh
 # Скачать скрипт из стабильного релиза
-wget -O /usr/bin/podkop_bot https://github.com/Medvedolog/podkop_bot/releases/download/v0.20.2/podkop_bot-0.20.2.sh
+wget -O /usr/bin/podkop_bot https://github.com/Medvedolog/podkop_bot/releases/download/v0.20.3/podkop_bot-0.20.3.sh
 chmod +x /usr/bin/podkop_bot
 
 # Настроить UCI

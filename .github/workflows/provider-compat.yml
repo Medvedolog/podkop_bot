@@ -1,6 +1,8 @@
 name: Provider compatibility smoke
 
 on:
+  push:
+    branches: [release/0.20.3-r1]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -19,13 +21,15 @@ jobs:
       - name: Stage bot shell script for testing
         run: |
           mkdir -p dist-bot
-          cp podkop_bot.sh dist-bot/podkop_bot.sh
+          test "$(head -n1 version.txt)" = "0.20.3"
+          grep -qx 'BOT_VERSION="0.20.3"' podkop_bot.sh
+          cp podkop_bot.sh version.txt highlights.txt dist-bot/
           cp COMPAT_FORKOP2_PODKOP_EXP.md dist-bot/README-TEST.md
-          (cd dist-bot && sha256sum podkop_bot.sh > SHA256SUMS)
+          (cd dist-bot && sha256sum podkop_bot.sh version.txt highlights.txt > SHA256SUMS)
       - name: Upload ZIP with bot script
         uses: actions/upload-artifact@v4
         with:
-          name: podkop_bot-forkop2-podkop-exp-test
+          name: podkop_bot-0.20.3-candidate
           path: dist-bot/
           if-no-files-found: error
           retention-days: 30
