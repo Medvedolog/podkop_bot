@@ -1,0 +1,114 @@
+name: Tailscale IPK for OpenWrt 24.10
+on:
+  push:
+    branches: ['test/tailscale-24.10-1.106.6']
+    paths: ['.github/workflows/tailscale-ipk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: aarch64_cortex-a53, goarch: arm64, emu: aarch64}
+          - {arch: mipsel_24kc, goarch: mipsle, emu: mipsel}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale
+          ref: bd219a1824803eebe7d61aa7454d94c684f2d22d
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build static combined CLI and daemon
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          GOMIPS: softfloat
+          CGO_ENABLED: '0'
+          GOOS: linux
+        run: |
+          set -euxo pipefail
+          mkdir -p pkg/usr/sbin pkg/etc/{init.d,config,tailscale} pkg/CONTROL out
+          go build -mod=readonly -buildvcs=false -trimpath \
+            -tags=ts_include_cli,ts_omit_aws,ts_omit_bird,ts_omit_clientupdate,ts_omit_completion,ts_omit_kube,ts_omit_systray,ts_omit_taildrop,ts_omit_tap,ts_omit_tpm \
+            -ldflags="-s -w -X tailscale.com/version.shortStamp=1.106.6 -X tailscale.com/version.longStamp=1.106.6-r1" \
+            -o pkg/usr/sbin/tailscaled ./cmd/tailscaled
+          ln -s tailscaled pkg/usr/sbin/tailscale
+          file pkg/usr/sbin/tailscaled
+          go version -m pkg/usr/sbin/tailscaled | head -n 5 || true
+      - name: Check CLI and build IPK with OpenWrt 24.10.8 tooling
+        env:
+          ARCH: ${{ matrix.arch }}
+          QEMU: qemu-${{ matrix.emu }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -q update
+          sudo apt-get -y install qemu-user
+          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled version | tee version
+          grep -q '^1\.106\.6' version
+          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled up --help >help 2>&1 || true
+          grep -q -- '--advertise-routes' help
+          "$QEMU" -0 tailscaled pkg/usr/sbin/tailscaled --version
+          root=https://raw.githubusercontent.com/openwrt
+          files=$root/packages/a4972a3a3ac1e24c3ae9264d281706a33321b988/net/tailscale/files
+          curl --retry 4 -fsSL "$files/tailscale.init" -o pkg/etc/init.d/tailscale
+          curl --retry 4 -fsSL "$files/tailscale.conf" -o pkg/etc/config/tailscale
+          curl --retry 4 -fsSL "$root/openwrt/0b795ce79e23b553aa184080c390f9ce92a2b6d4/scripts/ipkg-build" -o ipkg-build
+          chmod 755 pkg/etc/init.d/tailscale ipkg-build
+          chmod 700 pkg/etc/tailscale
+          sh -n pkg/etc/init.d/tailscale
+          echo /etc/config/tailscale > pkg/CONTROL/conffiles
+          cat > pkg/CONTROL/control <<EOF
+          Package: tailscale
+          Version: 1.106.6-r1
+          Depends: libc, ca-bundle, kmod-tun
+          Provides: tailscaled
+          Section: net
+          Architecture: $ARCH
+          Installed-Size: 0
+          Maintainer: Medvedolog
+          License: BSD-3-Clause
+          Description: Tailscale for OpenWrt 24.10 (podkop_bot test3)
+          EOF
+          for script in postinst prerm; do
+            printf '%s\n' '#!/bin/sh' '[ -f "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0' '. "${IPKG_INSTROOT}/lib/functions.sh"' "default_$script \"\$0\" \"\$@\"" > pkg/CONTROL/$script
+            chmod 755 pkg/CONTROL/$script
+          done
+          sudo env SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ./ipkg-build "$PWD/pkg" "$PWD/out"
+          cd out
+          tar xOzf *.ipk ./control.tar.gz | tar xOzf - ./control | tee "$ARCH.control"
+          tar xOzf *.ipk ./data.tar.gz | tar tzvf -
+          sha256sum *.ipk | tee "$ARCH.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipk-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+  stage:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ipk-*
+          merge-multiple: true
+          path: test-ipk/1.106.6
+      - run: |
+          set -eu
+          cd test-ipk/1.106.6
+          sha256sum -c *.sha256
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -f -- *.control *.sha256 *.ipk
+          git commit -m 'Stage verified Tailscale IPKs for test3 on test branch'
+          git push origin HEAD:refs/heads/test/tailscale-24.10-1.106.6
+          git rev-parse HEAD
