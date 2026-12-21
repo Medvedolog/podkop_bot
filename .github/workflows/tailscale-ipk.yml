@@ -50,10 +50,10 @@ jobs:
           set -euo pipefail
           sudo apt-get -q update
           sudo apt-get -y install qemu-user
-          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled version | tee version
-          grep -q '^1\.106\.6' version
-          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled up --help >help 2>&1 || true
-          grep -q -- '--advertise-routes' help
+          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled version | tee /tmp/ts-version.txt
+          grep -q '^1\.106\.6' /tmp/ts-version.txt
+          "$QEMU" -0 tailscale pkg/usr/sbin/tailscaled up --help >/tmp/ts-help.txt 2>&1 || true
+          grep -q -- '--advertise-routes' /tmp/ts-help.txt
           "$QEMU" -0 tailscaled pkg/usr/sbin/tailscaled --version
           root=https://raw.githubusercontent.com/openwrt
           files=$root/packages/a4972a3a3ac1e24c3ae9264d281706a33321b988/net/tailscale/files
@@ -80,6 +80,7 @@ jobs:
             printf '%s\n' '#!/bin/sh' '[ -f "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0' '. "${IPKG_INSTROOT}/lib/functions.sh"' "default_$script \"\$0\" \"\$@\"" > pkg/CONTROL/$script
             chmod 755 pkg/CONTROL/$script
           done
+          sudo chown -R root:root pkg
           sudo env SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ./ipkg-build "$PWD/pkg" "$PWD/out"
           cd out
           tar xOzf *.ipk ./control.tar.gz | tar xOzf - ./control | tee "$ARCH.control"
