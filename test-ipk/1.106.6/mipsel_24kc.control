@@ -1,0 +1,10 @@
+Package: tailscale
+Version: 1.106.6-r1
+Depends: libc, ca-bundle, kmod-tun
+Provides: tailscaled
+Section: net
+Architecture: mipsel_24kc
+Installed-Size: 33372160
+Maintainer: Medvedolog
+License: BSD-3-Clause
+Description: Tailscale for OpenWrt 24.10 (podkop_bot test3)
